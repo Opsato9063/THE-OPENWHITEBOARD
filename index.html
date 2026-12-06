@@ -1,19 +1,99 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#0b0908" />
-    <title>Your Company</title>
-    <meta name="description" content="The operating system for modern teams. Plan, build and ship from one calm workspace." />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Open Whiteboard</title>
+<meta name="description" content="A shared canvas for the world. Sketch, write notes and share links without an account.">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#fafaf9">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@700;800&display=swap" rel="stylesheet">
+</head>
+<body>
+
+<main id="welcome" class="welcome">
+  <nav class="welcome-nav">
+    <div class="brand"><span class="brand-mark">∞</span> open whiteboard</div>
+    <span class="nav-caption">A shared canvas for the world</span>
+  </nav>
+  <section class="hero">
+    <div class="eyebrow"><span class="live-dot"></span> OPEN TO EVERYONE</div>
+    <h1>One world.<br><span>One canvas.</span></h1>
+    <p class="hero-copy">A place for thoughts, sketches, little ideas and everything in between. Leave your mark on a canvas shared by the world.</p>
+    <div class="entry-card">
+      <label for="name">Your name <span>(optional)</span></label>
+      <input id="name" placeholder="Stay anonymous or add a name" maxlength="32" autocomplete="off">
+      <button id="enter" class="primary-button">Enter the whiteboard <svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+      <div class="privacy-note">No account needed · You can enter anonymously</div>
+    </div>
+  </section>
+  <div class="welcome-footer"><span>MADE FOR EVERYONE, EVERYWHERE</span><span>∞</span></div>
+  <div class="decor d1">hello, world!</div>
+  <div class="decor d2">✳</div>
+  <div class="decor d3">ideas live here ↗</div>
+</main>
+
+<main id="board" class="board-app" hidden>
+  <header class="board-header">
+    <div class="brand"><span class="brand-mark">∞</span> open whiteboard</div>
+    <div class="header-right">
+      <span class="local-pill"><span class="live-dot"></span> Local preview</span>
+      <button class="icon-button" id="help" title="Help"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17h.01"/></svg></button>
+    </div>
+  </header>
+  <div id="wrap">
+    <div class="board-user" id="boarduser">
+      <span class="board-user-label">You</span>
+      <button class="user-chip" id="who" title="Change your name or switch to anonymous">Anonymous</button>
+      <svg class="board-user-caret" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+      <div class="name-menu" id="namemenu" hidden>
+        <label for="rename">Display name</label>
+        <input id="rename" maxlength="32" placeholder="Anonymous" autocomplete="off">
+        <button class="primary-button name-save" id="namesave">Save name</button>
+        <button class="name-link" id="nameanon">Switch to anonymous</button>
+      </div>
+    </div>
+    <div id="stage"></div>
+    <div class="canvas-hint" id="hint">Pick a tool, then click the canvas · Scroll or pinch to zoom · Use Move to pan</div>
+  </div>
+  <div class="bottom-dock">
+    <div class="dock-row">
+      <div class="tool-group" id="tools"></div>
+      <div class="dock-divider"></div>
+    </div>
+    <div class="dock-row">
+      <div class="color-group" id="colors"></div>
+      <input class="color-input" id="custom" type="color" value="#171717" title="Custom colour" aria-label="Custom colour">
+      <div class="dock-divider"></div>
+      <div class="size-group" id="sizes"></div>
+      <div class="dock-divider"></div>
+    </div>
+    <div class="dock-row">
+      <button class="small-tool" id="undo" title="Undo"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
+      <button class="small-tool" id="redo" title="Redo"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3"/></svg></button>
+      <div class="dock-divider"></div>
+      <button class="small-tool" id="zout" title="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+      <button class="zoom-label" id="zlabel" title="Reset view to 100%">100%</button>
+      <button class="small-tool" id="zin" title="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+    </div>
+  </div>
+  <div class="modal-backdrop" id="modal" hidden>
+    <section class="add-modal">
+      <button class="modal-close" id="mclose" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <div class="modal-eyebrow">ADD TO THE CANVAS</div>
+      <h2 id="mtitle"></h2>
+      <textarea id="mtext"></textarea>
+      <input id="minput" placeholder="https://example.com" autocomplete="off">
+      <div class="error" id="merr"></div>
+      <button class="primary-button" id="madd">Add to canvas</button>
+      <p class="modal-footnote">This preview saves to this browser only.</p>
+    </section>
+  </div>
+</main>
+
+<script type="module" src="/src/main.ts"></script>
+</body>
 </html>

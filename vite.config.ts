@@ -1,9 +1,9 @@
 import { cloudflare } from '@cloudflare/vite-plugin'
-import tailwindcss from '@tailwindcss/vite'
-import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), cloudflare()],
-  server: { port: 5173, strictPort: false },
+  plugins: [cloudflare()],
+  // An empty list keeps host checks on; extra hosts come from
+  // __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS at runtime (e.g. the cloud preview).
+  server: { port: 5173, strictPort: false, allowedHosts: [] },
 })

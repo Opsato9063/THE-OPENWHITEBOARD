@@ -1,9 +1,9 @@
-# SaaS landing page
+# Open whiteboard
 
-A dark, animated marketing page for a software product: hero with a live
-product mock, logo cloud, feature bento, how it works, a tabbed showcase,
-metrics, testimonials, pricing with a billing toggle, FAQ, email capture and
-footer. Every section is its own component and all copy lives in one file.
+A shared-canvas whiteboard site: a welcome screen with an optional name, then a
+Konva canvas where you can draw, drop text, pin sticky notes, add links, erase,
+pan, zoom and undo/redo. Drawings are kept in `localStorage` (this browser only)
+— there is no account or server sync yet.
 
 ## Run it
 
@@ -15,16 +15,12 @@ bun run build      # dist/client (assets) + dist/saas_landing/index.js (Worker)
 
 ## Edit it
 
-- `src/content.ts` holds every string, price and link. Start there.
-- `src/sections/*` are the page sections. `src/App.tsx` stacks them; delete or
-  reorder lines there to remove or move a section.
-- `src/styles.css` holds the design tokens (colours, radii, fonts, keyframes).
-  Everything rounded is a squircle via `corner-shape`; true circles use `.round`.
-  Bordered surfaces use the `depth` utility instead of a border: an inset edge
-  plus a top highlight, the same treatment as the Freebuff desktop app. The
-  element must be positioned; recolour the edge with `--depth-edge`.
-- `src/worker/index.ts` is the Cloudflare Worker. `/api/subscribe` receives the
-  email form; connect it to your provider or a D1 table.
+- `index.html` holds the welcome screen, board chrome, toolbar and add-item modal.
+- `src/main.ts` is the whole whiteboard: Konva stage, tools, history, eraser,
+  zoom and the `localStorage` persistence (`open-whiteboard-local-v1`).
+- `src/styles.css` holds all the styling.
+- `src/worker/index.ts` is the Cloudflare Worker. `/api/subscribe` is left over
+  from the starter; every other route falls through to the built assets.
 
 ## Deploy with Freebuff Sites
 
