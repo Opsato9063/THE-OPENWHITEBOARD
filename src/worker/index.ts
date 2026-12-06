@@ -1,17 +1,173 @@
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
+import { getCookie, setCookie } from 'hono/cookie'
+import { createRealtimeTicket, publishRealtime } from '../../freebuff-realtime/server.js'
 
-// The Worker in front of the static site. Add API routes here; everything
-// else falls through to the built assets (single-page-application mode).
+// The Worker in front of the static site. Everything that is not an API route
+// falls through to the built assets (single-page-application mode).
+//
+// The whiteboard is one public room shared by every visitor. Drawings are
+// stored in D1 so a reload (or a different device) always restores the board
+// from the server, and each change is broadcast to the room after it is saved.
+type Kind = 'stroke' | 'text' | 'note' | 'link'
+type Item = {
+  id: string
+  kind: Kind
+  x?: number
+  y?: number
+  text?: string
+  color?: string
+  width?: number
+  points?: number[]
+  url?: string
+}
+type Op = { op: 'add'; item: Item } | { op: 'move'; id: string; x: number; y: number } | { op: 'delete'; ids: string[] }
+
 type Env = {
   ASSETS: Fetcher
+  DB: D1Database
+  REALTIME: DurableObjectNamespace
+}
+
+const ROOM = 'board:main'
+const MAX_BODY = 128 * 1024
+const KINDS = new Set<string>(['stroke', 'text', 'note', 'link'])
+
+const isId = (value: unknown): value is string =>
+  typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value)
+const isNum = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= -1e7 && value <= 1e7
+const isText = (value: unknown, max: number): value is string =>
+  typeof value === 'string' && value.trim().length > 0 && value.length <= max
+
+function readItem(value: unknown): Item | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as Record<string, unknown>
+  if (!isId(raw.id) || typeof raw.kind !== 'string' || !KINDS.has(raw.kind)) return null
+  const item: Item = { id: raw.id, kind: raw.kind as Kind }
+  if (raw.kind === 'stroke') {
+    if (!Array.isArray(raw.points) || raw.points.length < 4 || raw.points.length > 6000) return null
+    if (!raw.points.every(isNum)) return null
+    if (!isNum(raw.width) || raw.width < 1 || raw.width > 64) return null
+    if (typeof raw.color !== 'string' || raw.color.length > 32) return null
+    item.points = raw.points as number[]
+    item.width = raw.width
+    item.color = raw.color
+    return item
+  }
+  if (!isNum(raw.x) || !isNum(raw.y)) return null
+  item.x = raw.x
+  item.y = raw.y
+  if (raw.kind === 'link') {
+    if (typeof raw.url !== 'string' || raw.url.length > 1000) return null
+    try {
+      const url = new URL(raw.url)
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    } catch {
+      return null
+    }
+    item.url = raw.url
+    return item
+  }
+  if (!isText(raw.text, 1000)) return null
+  if (typeof raw.color !== 'string' || raw.color.length > 32) return null
+  item.text = raw.text
+  item.color = raw.color
+  return item
+}
+
+function readOp(value: unknown): Op | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const raw = value as Record<string, unknown>
+  if (raw.op === 'add') {
+    const item = readItem(raw.item)
+    return item ? { op: 'add', item } : null
+  }
+  if (raw.op === 'move') {
+    return isId(raw.id) && isNum(raw.x) && isNum(raw.y) ? { op: 'move', id: raw.id, x: raw.x, y: raw.y } : null
+  }
+  if (raw.op === 'delete') {
+    if (!Array.isArray(raw.ids) || raw.ids.length === 0 || raw.ids.length > 300) return null
+    if (!raw.ids.every(isId)) return null
+    return { op: 'delete', ids: raw.ids }
+  }
+  return null
+}
+
+// One CREATE per isolate: every request can rely on the tables existing.
+const schema = new WeakMap<D1Database, Promise<void>>()
+function ready(db: D1Database) {
+  let pending = schema.get(db)
+  if (!pending) {
+    pending = db
+      .batch([
+        db.prepare('CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL)'),
+        db.prepare('CREATE INDEX IF NOT EXISTS items_updated ON items (updated_at)'),
+      ])
+      .then(() => undefined)
+    schema.set(db, pending)
+  }
+  return pending
 }
 
 const app = new Hono<{ Bindings: Env }>()
 
-app.use('/api/*', bodyLimit({ maxSize: 16 * 1024, onError: (c) => c.json({ error: 'Request is too large.' }, 413) }))
+app.use('/api/*', bodyLimit({ maxSize: MAX_BODY, onError: (c) => c.json({ error: 'Request is too large.' }, 413) }))
 
 app.get('/api/health', (c) => c.json({ ok: true }))
+
+// The whole board. Clients call this on every (re)connect, so a refresh or a
+// second device always loads what the server has instead of an empty canvas.
+app.get('/api/board', async (c) => {
+  if (!c.env.DB) return c.json({ error: 'Storage is not configured.' }, 503)
+  await ready(c.env.DB)
+  const rows = await c.env.DB.prepare('SELECT data FROM items ORDER BY updated_at, id').all<{ data: string }>()
+  const items: Item[] = []
+  for (const row of rows.results || []) {
+    try {
+      const item = JSON.parse(row.data)
+      if (item && typeof item === 'object' && typeof item.id === 'string') items.push(item as Item)
+    } catch {
+      /* skip an unreadable row rather than failing the whole board */
+    }
+  }
+  c.header('Cache-Control', 'no-store')
+  return c.json({ items })
+})
+
+// Append one change. Writes to D1 first, then broadcasts, so an event never
+// announces something that would be lost on the next reload.
+app.post('/api/board', async (c) => {
+  if (!(c.req.header('Content-Type') || '').includes('application/json')) {
+    return c.json({ error: 'Send a JSON body.' }, 415)
+  }
+  const op = readOp(await c.req.json().catch(() => null))
+  if (!op) return c.json({ error: 'Invalid change.' }, 400)
+  if (!c.env.DB) return c.json({ error: 'Storage is not configured.' }, 503)
+  await ready(c.env.DB)
+  const now = Date.now()
+  try {
+    if (op.op === 'add') {
+      await c.env.DB.prepare('INSERT INTO items (id, data, updated_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at')
+        .bind(op.item.id, JSON.stringify(op.item), now)
+        .run()
+    } else if (op.op === 'move') {
+      await c.env.DB.prepare("UPDATE items SET data = json_set(data, '$.x', ?, '$.y', ?), updated_at = ? WHERE id = ?")
+        .bind(op.x, op.y, now, op.id)
+        .run()
+    } else {
+      const statement = c.env.DB.prepare('DELETE FROM items WHERE id = ?')
+      await c.env.DB.batch(op.ids.map((id) => statement.bind(id)))
+    }
+  } catch {
+    return c.json({ error: 'Could not save that change.' }, 500)
+  }
+  // Broadcast is best effort: clients also refetch the snapshot on reconnect
+  // and periodically, so a dropped event cannot leave anyone permanently stale.
+  await publishRealtime(c.env, { room: ROOM, event: 'board', data: op }).catch(() => undefined)
+  c.header('Cache-Control', 'no-store')
+  return c.json({ ok: true })
+})
 
 // Newsletter / waitlist capture. Wire this to your email provider or a D1
 // table; it currently just acknowledges the address.
@@ -22,6 +178,46 @@ app.post('/api/subscribe', async (c) => {
     return c.json({ error: 'Enter a valid email address.' }, 400)
   }
   return c.json({ ok: true, demo: true })
+})
+
+// Mint a realtime ticket for the one public board. There is no account system:
+// the board is intentionally open, changes are validated server-side, and
+// clients have no publish capability (only presence), so a socket cannot
+// insert anything the HTTP route would reject.
+app.post('/api/realtime/ticket', async (c) => {
+  const origin = c.req.header('Origin')
+  if (!origin || origin !== new URL(c.req.url).origin) {
+    return c.json({ error: 'Origin not allowed.' }, 403)
+  }
+  if (!(c.req.header('Content-Type') || '').includes('application/json')) {
+    return c.json({ error: 'Send a JSON body.' }, 415)
+  }
+  const body = await c.req.json<{ room?: unknown }>().catch(() => null)
+  if (body?.room !== ROOM) return c.json({ error: 'Unknown room.' }, 404)
+  const existing = getCookie(c, 'wb_uid')
+  const userId = existing && /^anon-[a-f0-9]{32}$/.test(existing) ? existing : 'anon-' + crypto.randomUUID().replace(/-/g, '')
+  if (userId !== existing) {
+    setCookie(c, 'wb_uid', userId, {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'Lax',
+      secure: c.req.url.startsWith('https:'),
+      maxAge: 60 * 60 * 24 * 365,
+    })
+  }
+  try {
+    const ticket = await createRealtimeTicket(c.env, {
+      room: ROOM,
+      userId,
+      origin,
+      publish: false,
+      presence: true,
+    })
+    c.header('Cache-Control', 'private, no-store')
+    return c.json(ticket)
+  } catch {
+    return c.json({ error: 'Realtime is unavailable.' }, 503)
+  }
 })
 
 app.all('/api/*', (c) => c.json({ error: 'Not found.' }, 404))

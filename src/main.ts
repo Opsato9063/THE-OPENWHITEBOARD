@@ -1,5 +1,6 @@
 import Konva from 'konva'
 
+import { connectRealtime, type RealtimeMessage, type RealtimeStatus } from './realtime'
 import './styles.css'
 
 type Kind = 'stroke' | 'text' | 'note' | 'link'
@@ -17,7 +18,17 @@ type Item = {
   url?: string
 }
 
+// One change to the shared board. Every board edit is sent to the server, which
+// stores it in D1 before broadcasting it to the room.
+type Op =
+  | { op: 'add'; item: Item }
+  | { op: 'move'; id: string; x: number; y: number }
+  | { op: 'delete'; ids: string[] }
+type Step = { forward: Op; undo: Op[] }
+
 const KEY = 'open-whiteboard-local-v1'
+const QUEUE_KEY = 'open-whiteboard-queue-v1'
+const ROOM = 'board:main'
 const NAME_KEY = 'open-whiteboard-name-v1'
 const VIEW_KEY = 'open-whiteboard-view-v1'
 const SETTINGS_KEY = 'open-whiteboard-tools-v1'
@@ -68,8 +79,8 @@ try {
   savedName = null
 }
 
-let hist: Item[][] = []
-let redo: Item[][] = []
+let hist: Step[] = []
+let redo: Step[] = []
 let tool: Tool = 'select'
 let color = COLORS[0]
 let width = 4
@@ -121,6 +132,196 @@ function uid() {
   return window.crypto && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()
 }
 
+// ---------- Shared board ----------
+// The server owns the board. Local edits are applied immediately for a
+// responsive canvas, queued (and kept in localStorage until acknowledged) so a
+// refresh or a flaky network cannot lose them, and replayed after every snapshot.
+let queue: Op[] = readQueue()
+let flushing = false
+let syncing = false
+let online = 0
+let net: ReturnType<typeof connectRealtime> | null = null
+let netStatus: RealtimeStatus = 'disconnected'
+
+function readQueue(): Op[] {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]')
+    return Array.isArray(stored) ? (stored as Op[]) : []
+  } catch {
+    return []
+  }
+}
+function writeQueue() {
+  try {
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(queue))
+  } catch {
+    warnStorage()
+  }
+}
+function applyOp(op: Op) {
+  if (op.op === 'add') {
+    const exists = items.some((i) => i.id === op.item.id)
+    items = exists ? items.map((i) => (i.id === op.item.id ? op.item : i)) : items.concat([op.item])
+  } else if (op.op === 'move') {
+    items = items.map((i) => (i.id === op.id ? { ...i, x: op.x, y: op.y } : i))
+  } else {
+    const gone = new Set(op.ids)
+    items = items.filter((i) => !gone.has(i.id))
+  }
+}
+function readOp(value: unknown): Op | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as Record<string, unknown>
+  if (raw.op === 'add') {
+    const item = raw.item as Item | undefined
+    return item && typeof item === 'object' && typeof item.id === 'string' && typeof item.kind === 'string'
+      ? { op: 'add', item }
+      : null
+  }
+  if (raw.op === 'move') {
+    return typeof raw.id === 'string' && typeof raw.x === 'number' && typeof raw.y === 'number'
+      ? { op: 'move', id: raw.id, x: raw.x, y: raw.y }
+      : null
+  }
+  if (raw.op === 'delete' && Array.isArray(raw.ids) && raw.ids.every((id) => typeof id === 'string')) {
+    return { op: 'delete', ids: raw.ids as string[] }
+  }
+  return null
+}
+// Apply, cache, queue and send. Used for every local edit, including undo/redo.
+function exec(op: Op) {
+  applyOp(op)
+  queue.push(op)
+  writeQueue()
+  save()
+  render()
+  flush()
+}
+function record(forward: Op, undo: Op[]) {
+  hist = hist.slice(-39).concat([{ forward, undo }])
+  redo = []
+  btns()
+}
+async function flush() {
+  if (flushing || !queue.length) return
+  flushing = true
+  try {
+    while (queue.length) {
+      const response = await fetch('/api/board', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(queue[0]),
+      })
+      if (!response.ok) throw new Error('Could not save to the shared board.')
+      queue.shift()
+      writeQueue()
+    }
+  } catch {
+    window.setTimeout(() => {
+      flushing = false
+      flush()
+    }, 2500)
+    return
+  }
+  flushing = false
+}
+// Server snapshot wins, then anything still queued is replayed on top, so a
+// refresh never replaces other people's work with this browser's saved copy.
+async function pull() {
+  if (syncing) return
+  syncing = true
+  try {
+    const response = await fetch('/api/board', { cache: 'no-store' })
+    if (!response.ok) throw new Error('Could not load the shared board.')
+    const data = (await response.json()) as { items?: unknown }
+    if (!Array.isArray(data.items)) throw new Error('Unexpected board response.')
+    const server = data.items.filter(
+      (item): item is Item =>
+        !!item && typeof item === 'object' && typeof (item as Item).id === 'string' && typeof (item as Item).kind === 'string',
+    )
+    items = server
+    for (const op of queue) applyOp(op)
+    save()
+    render()
+  } catch {
+    // Keep the cached board and queued edits; a failed request must never
+    // empty the canvas.
+  } finally {
+    syncing = false
+  }
+}
+function statusLabel(status: RealtimeStatus) {
+  netStatus = status
+  const label = document.getElementById('netlabel')
+  const pill = $('net')
+  if (!label || !pill) return
+  if (status === 'connected') {
+    pill.dataset.state = 'live'
+    label.textContent = online > 1 ? 'Live · ' + online + ' online' : 'Live'
+  } else if (status === 'connecting') {
+    pill.dataset.state = 'connecting'
+    label.textContent = 'Connecting…'
+  } else {
+    pill.dataset.state = 'offline'
+    label.textContent = 'Reconnecting…'
+  }
+}
+function presenceName() {
+  return $('who').textContent || 'Anonymous'
+}
+function sendPresence() {
+  net?.presence({ name: presenceName() })
+}
+// Drawings made before the board was shared lived only in this browser. Upload
+// them once so the switch to the server can never look like a wiped canvas.
+function migrateLocalBoard() {
+  const marker = 'open-whiteboard-migrated-v1'
+  try {
+    if (localStorage.getItem(marker)) return
+  } catch {
+    return
+  }
+  try {
+    for (const item of items) queue.push({ op: 'add', item })
+    writeQueue()
+    localStorage.setItem(marker, '1')
+  } catch {
+    /* storage unavailable: the canvas stays as-is for this visit */
+  }
+}
+function startSync() {
+  if (net) return
+  migrateLocalBoard()
+  net = connectRealtime({
+    room: ROOM,
+    onStatus: statusLabel,
+    onMessage: (message: RealtimeMessage) => {
+      if (message.type === 'ready') {
+        void pull().then(() => {
+          flush()
+          sendPresence()
+        })
+      } else if (message.type === 'broadcast' && message.event === 'board') {
+        const op = readOp(message.data)
+        if (op) {
+          applyOp(op)
+          save()
+          render()
+        }
+      } else if (message.type === 'presence') {
+        const members = Array.isArray(message.members) ? message.members : []
+        online = members.filter((m) => !!m && typeof (m as { connectionId?: unknown }).connectionId === 'string').length
+        statusLabel(netStatus)
+      }
+    },
+  })
+  sendPresence()
+  // Safety net for a dropped broadcast or a save that happened while offline.
+  window.setInterval(() => {
+    if (netStatus === 'connected') void pull()
+  }, 60000)
+}
+
 // ---------- Welcome ----------
 function enter(name: string) {
   $('who').textContent = name.trim() || 'Anonymous'
@@ -128,6 +329,7 @@ function enter(name: string) {
   $('board').hidden = false
   resize()
   render()
+  startSync()
 }
 function remember(name: string) {
   try {
@@ -140,6 +342,7 @@ function setName(name: string) {
   const clean = name.trim().slice(0, 32)
   $('who').textContent = clean || 'Anonymous'
   remember(clean)
+  sendPresence()
 }
 $('enter').onclick = () => {
   const name = $<HTMLInputElement>('name').value.trim().slice(0, 32)
@@ -211,7 +414,11 @@ function world() {
 }
 
 function moved(id: string, node: Konva.Node) {
-  commit(items.map((i) => (i.id === id ? { ...i, x: node.x(), y: node.y() } : i)))
+  const before = items.find((i) => i.id === id)
+  if (!before || (before.x === node.x() && before.y === node.y())) return
+  const op: Op = { op: 'move', id, x: node.x(), y: node.y() }
+  record(op, [{ op: 'move', id, x: before.x || 0, y: before.y || 0 }])
+  exec(op)
 }
 
 function render() {
@@ -348,29 +555,19 @@ function btns() {
   $<HTMLButtonElement>('undo').disabled = !hist.length
   $<HTMLButtonElement>('redo').disabled = !redo.length
 }
-function commit(next: Item[]) {
-  hist = hist.slice(-39).concat([items])
-  redo = []
-  items = next
-  save()
-  btns()
-  render()
-}
 $('undo').onclick = () => {
-  if (!hist.length) return
-  redo.push(items)
-  items = hist.pop() as Item[]
-  save()
+  const step = hist.pop()
+  if (!step) return
+  for (const op of step.undo) exec(op)
+  redo.push(step)
   btns()
-  render()
 }
 $('redo').onclick = () => {
-  if (!redo.length) return
-  hist.push(items)
-  items = redo.pop() as Item[]
-  save()
+  const step = redo.pop()
+  if (!step) return
+  exec(step.forward)
+  hist.push(step)
   btns()
-  render()
 }
 
 // ---------- Eraser (distance to line segments, no new objects) ----------
@@ -434,18 +631,25 @@ stage.on('mousemove touchmove', () => {
 function release() {
   if (erasing) {
     erasing = false
-    if (snap && snap.length !== items.length) {
-      hist = hist.slice(-39).concat([snap])
-      redo = []
-      save()
-      btns()
+    if (snap) {
+      const remaining = new Set(items.map((i) => i.id))
+      const removed = snap.filter((i) => !remaining.has(i.id))
+      if (removed.length) {
+        const op: Op = { op: 'delete', ids: removed.map((i) => i.id) }
+        record(op, removed.map((item) => ({ op: 'add', item }) as Op))
+        exec(op)
+      }
     }
     snap = null
     return
   }
   if (!drawing) return
   drawing = false
-  if (pts.length >= 4) commit(items.concat([{ id: uid(), kind: 'stroke', points: pts, color: color, width: width }]))
+  if (pts.length >= 4) {
+    const item: Item = { id: uid(), kind: 'stroke', points: pts, color: color, width: width }
+    record({ op: 'add', item }, [{ op: 'delete', ids: [item.id] }])
+    exec({ op: 'add', item })
+  }
   pts = []
   live.points([])
   layer.batchDraw()
@@ -707,16 +911,27 @@ function addItem() {
         : { id: uid(), kind: 'note', x: p.x, y: p.y, text: t, color: '#fff2b8' }
   }
   closeDialog()
-  commit(items.concat([it]))
+  record({ op: 'add', item: it }, [{ op: 'delete', ids: [it.id] }])
+  exec({ op: 'add', item: it })
 }
 
 // ---------- Lifecycle ----------
 window.addEventListener('pagehide', () => {
   if (drawing && pts.length >= 4) {
     drawing = false
-    items = items.concat([{ id: uid(), kind: 'stroke', points: pts, color: color, width: width }])
+    const item: Item = { id: uid(), kind: 'stroke', points: pts, color: color, width: width }
     pts = []
+    applyOp({ op: 'add', item })
+    queue.push({ op: 'add', item })
+    writeQueue()
     save()
+    // Keep the op queued as well, so a reload retries it if this send is cut off.
+    fetch('/api/board', {
+      method: 'POST',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'add', item }),
+    }).catch(() => undefined)
   }
   try {
     localStorage.setItem(VIEW_KEY, JSON.stringify({ x: stage.x(), y: stage.y(), scale: stage.scaleX() }))
@@ -742,3 +957,7 @@ setTool('select')
 btns()
 render()
 if (savedName !== null) enter(savedName)
+// A tab coming back to the foreground catches up on anything drawn while away.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && net) void pull()
+})

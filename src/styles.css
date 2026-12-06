@@ -36,6 +36,9 @@ h1 span{color:#aaa9a3}
 .board-header .brand-mark{font-size:26px}
 .header-right{display:flex;align-items:center;gap:14px;position:relative}
 .local-pill{font-size:11px;color:#777;background:#f5f5f3;border-radius:30px;padding:7px 10px;display:flex;align-items:center;gap:7px}
+.local-pill[data-state="connecting"] .live-dot{background:#d6a13c}
+.local-pill[data-state="offline"] .live-dot{background:#b7b5ae}
+.local-pill[data-state="live"]{color:#3b7d62;background:#f0f7f3}
 .user-chip{border:0;background:transparent;font-size:12px;color:#555;padding:6px 8px;border-radius:7px;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .user-chip:hover{background:#f3f3f1}
 .board-user{position:absolute;top:14px;left:14px;z-index:4;display:flex;align-items:center;gap:1px;background:#fff;border:1px solid #eeedea;border-radius:10px;padding:4px 7px 4px 11px;box-shadow:0 8px 24px #0000000f}

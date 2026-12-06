@@ -40,7 +40,7 @@
   <header class="board-header">
     <div class="brand"><span class="brand-mark">∞</span> open whiteboard</div>
     <div class="header-right">
-      <span class="local-pill"><span class="live-dot"></span> Local preview</span>
+      <span class="local-pill" id="net" data-state="connecting"><span class="live-dot"></span><span id="netlabel">Connecting…</span></span>
       <button class="icon-button" id="help" title="Help"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17h.01"/></svg></button>
     </div>
   </header>
@@ -89,7 +89,7 @@
       <input id="minput" placeholder="https://example.com" autocomplete="off">
       <div class="error" id="merr"></div>
       <button class="primary-button" id="madd">Add to canvas</button>
-      <p class="modal-footnote">This preview saves to this browser only.</p>
+      <p class="modal-footnote">The canvas is shared live with everyone who has it open.</p>
     </section>
   </div>
 </main>
