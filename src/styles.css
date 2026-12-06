@@ -30,7 +30,7 @@ h1 span{color:#aaa9a3}
 .d2{right:17%;bottom:23%;font-size:75px}
 .d3{left:9%;bottom:24%;font-size:12px;transform:rotate(-8deg)}
 .board-app{height:100vh;height:100dvh;overflow:hidden;background:#fff;position:relative;overscroll-behavior:none}
-.board-app::after{content:'';position:absolute;inset:0;border:1px solid #c8ddf7;pointer-events:none;z-index:9}
+.board-app::after{content:'';position:absolute;inset:0;border:6px solid #c8ddf7;pointer-events:none;z-index:9}
 .board-header{height:var(--header);border-bottom:1px solid #efefed;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 max(14px,env(safe-area-inset-left));position:relative;z-index:2;background:#fff;user-select:none}
 .board-header .brand{font-size:15px}
 .board-header .brand-mark{font-size:26px}
