@@ -38,6 +38,8 @@ test('board changes are validated before they can reach storage', async () => {
     '{"op":"add","item":{"id":"../../etc","kind":"stroke"}}',
     '{"op":"add","item":{"id":"abc","kind":"stroke","points":[1,2],"width":4,"color":"#000"}}',
     '{"op":"move","id":"abc","x":"10","y":10}',
+    '{"op":"remove","id":"abc","by":""}',
+    '{"op":"remove","id":"../etc","by":"opsato"}',
     '{"op":"delete","ids":[]}',
     '{"op":"delete","ids":[{}]}',
   ]) {

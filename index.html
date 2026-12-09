@@ -16,9 +16,71 @@
 
 <main id="welcome" class="welcome">
   <nav class="welcome-nav">
-    <div class="brand"><span class="brand-mark">∞</span> open whiteboard</div>
+    <div class="brand"><span class="brand-mark">∞</span> open whiteboard <span class="brand-beta">BETA</span></div>
     <span class="nav-caption">A shared canvas for the world</span>
   </nav>
+  <div class="hero-canvas" aria-hidden="true">
+    <svg class="hc-svg" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice">
+      <defs>
+        <pattern id="hcgrid" width="24" height="24" patternUnits="userSpaceOnUse">
+          <circle cx="1.2" cy="1.2" r="1.2" fill="#171717" opacity=".16"/>
+        </pattern>
+      </defs>
+      <rect class="hc-grid" width="1200" height="800" fill="url(#hcgrid)"/>
+
+      <path class="hc-stroke" style="--d:.1s" pathLength="1" d="M22 258c74-96 198-100 244-18 40 70-72 114-124 78-44-30-22-88 32-90 64-2 102 58 96 118"/>
+      <path class="hc-stroke" style="--d:.35s" pathLength="1" d="M1180 296c-74-16-124 32-108 78 12 40 80 46 104 12 20-28 6-68-30-70-28-2-46 20-42 42"/>
+      <path class="hc-stroke hc-accent" style="--d:.6s" pathLength="1" d="M812 112c116 28 208 24 312-8m-30-16 30 16-28 24"/>
+      <path class="hc-stroke" style="--d:.8s" pathLength="1" d="M206 704c0-32 26-56 56-50 26 6 36 34 24 54-12 20-40 20-54 2-10-14-2-34 16-36"/>
+      <path class="hc-stroke" style="--d:1s" pathLength="1" d="M968 660l48-48m-30 56l48-48m-30 56l48-48"/>
+      <path class="hc-stroke hc-accent" style="--d:1.15s" pathLength="1" d="M362 690c86 20 172 12 246-22"/>
+
+      <g class="hc-note" style="--d:1.1s">
+        <rect class="hc-card" x="846" y="296" width="224" height="56" rx="12"/>
+        <circle class="hc-av" cx="878" cy="324" r="16"/>
+        <text class="hc-initial" x="878" y="329" text-anchor="middle">A</text>
+        <text class="hc-label" x="904" y="329">Anonymous</text>
+        <rect class="hc-heartbg" x="832" y="282" width="52" height="26" rx="13"/>
+        <text class="hc-heart" x="858" y="300" text-anchor="middle">&#9829; 4</text>
+      </g>
+
+      <g class="hc-note" style="--d:1.35s">
+        <rect class="hc-card" x="96" y="140" width="168" height="54" rx="12"/>
+        <circle class="hc-av" cx="126" cy="167" r="15"/>
+        <text class="hc-initial" x="126" y="172" text-anchor="middle">S</text>
+        <text class="hc-label" x="150" y="172">Sam</text>
+      </g>
+
+      <g class="hc-note" style="--d:1.55s">
+        <rect class="hc-card" x="104" y="640" width="196" height="54" rx="12"/>
+        <circle class="hc-av" cx="134" cy="667" r="15"/>
+        <text class="hc-initial" x="134" y="672" text-anchor="middle">M</text>
+        <text class="hc-label" x="158" y="672">Mehwish</text>
+      </g>
+    </svg>
+    <svg class="hc-svg-m" viewBox="0 0 400 1000" preserveAspectRatio="xMidYMid slice">
+      <defs>
+        <pattern id="hcgridm" width="20" height="20" patternUnits="userSpaceOnUse">
+          <circle cx="1.1" cy="1.1" r="1.1" fill="#171717" opacity=".16"/>
+        </pattern>
+      </defs>
+      <rect class="hc-grid" width="400" height="1000" fill="url(#hcgridm)"/>
+      <path class="hc-stroke" style="--d:.1s" pathLength="1" d="M-30 268c62-58 140-50 162 4 20 50-40 84-80 62-34-18-26-62 10-68 44-8 76 38 74 84"/>
+      <path class="hc-stroke hc-accent" style="--d:.45s" pathLength="1" d="M246 558c44 16 92 12 130-8m-28-14 28 14-26 20"/>
+      <g class="hc-note" style="--d:1.1s">
+        <rect class="hc-card" x="26" y="96" width="152" height="40" rx="9"/>
+        <circle class="hc-av" cx="47" cy="116" r="11"/>
+        <text class="hc-initial hc-sm" x="47" y="120" text-anchor="middle">M</text>
+        <text class="hc-label hc-sm" x="65" y="121">Mehwish</text>
+      </g>
+      <g class="hc-note" style="--d:1.35s">
+        <rect class="hc-card" x="238" y="96" width="122" height="40" rx="9"/>
+        <circle class="hc-av" cx="259" cy="116" r="11"/>
+        <text class="hc-initial hc-sm" x="259" y="120" text-anchor="middle">S</text>
+        <text class="hc-label hc-sm" x="277" y="121">Sam</text>
+      </g>
+    </svg>
+  </div>
   <section class="hero">
     <div class="eyebrow"><span class="live-dot"></span> OPEN TO EVERYONE</div>
     <h1>One world.<br><span>One canvas.</span></h1>
@@ -38,24 +100,26 @@
 
 <main id="board" class="board-app" hidden>
   <header class="board-header">
-    <div class="brand"><span class="brand-mark">∞</span> open whiteboard</div>
+    <div class="brand"><span class="brand-mark">∞</span> open whiteboard <span class="brand-beta">BETA</span></div>
     <div class="header-right">
       <span class="local-pill" id="net" data-state="connecting"><span class="live-dot"></span><span id="netlabel">Connecting…</span></span>
+      <span class="coord-pill" id="coords" title="Cursor position on the canvas">x 0 · y 0</span>
+      <div class="board-user" id="boarduser">
+        <span class="board-user-label">You</span>
+        <button class="user-chip" id="who" title="Change your name or switch to anonymous">Anonymous</button>
+        <svg class="board-user-caret" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+        <div class="name-menu" id="namemenu" hidden>
+          <label for="rename">Display name</label>
+          <input id="rename" maxlength="32" placeholder="Anonymous" autocomplete="off">
+          <button class="primary-button name-save" id="namesave">Save name</button>
+          <button class="name-link" id="nameanon">Switch to anonymous</button>
+        </div>
+      </div>
       <button class="icon-button" id="help" title="Help"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17h.01"/></svg></button>
     </div>
   </header>
   <div id="wrap">
-    <div class="board-user" id="boarduser">
-      <span class="board-user-label">You</span>
-      <button class="user-chip" id="who" title="Change your name or switch to anonymous">Anonymous</button>
-      <svg class="board-user-caret" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
-      <div class="name-menu" id="namemenu" hidden>
-        <label for="rename">Display name</label>
-        <input id="rename" maxlength="32" placeholder="Anonymous" autocomplete="off">
-        <button class="primary-button name-save" id="namesave">Save name</button>
-        <button class="name-link" id="nameanon">Switch to anonymous</button>
-      </div>
-    </div>
+    <button class="back-home" id="backhome" title="Back to the landing page" aria-label="Back to the landing page"><svg viewBox="0 0 24 24"><path d="M19 12H6M11 7l-5 5 5 5"/></svg></button>
     <div id="stage"></div>
     <div class="canvas-hint" id="hint">Pick a tool, then click the canvas · Scroll or pinch to zoom · Use Move to pan</div>
   </div>

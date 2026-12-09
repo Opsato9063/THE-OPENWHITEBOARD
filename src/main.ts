@@ -16,6 +16,11 @@ type Item = {
   width?: number
   points?: number[]
   url?: string
+  author?: string
+  fontSize?: number
+  scale?: number
+  pinned?: boolean
+  likes?: string[]
 }
 
 // One change to the shared board. Every board edit is sent to the server, which
@@ -23,8 +28,11 @@ type Item = {
 type Op =
   | { op: 'add'; item: Item }
   | { op: 'move'; id: string; x: number; y: number }
+  | { op: 'pin'; id: string; pinned: boolean }
+  | { op: 'like'; id: string; by: string; liked: boolean }
+  | { op: 'remove'; id: string; by: string }
   | { op: 'delete'; ids: string[] }
-type Step = { forward: Op; undo: Op[] }
+type Step = { forward: Op[]; undo: Op[] }
 
 const KEY = 'open-whiteboard-local-v1'
 const QUEUE_KEY = 'open-whiteboard-queue-v1'
@@ -34,12 +42,11 @@ const VIEW_KEY = 'open-whiteboard-view-v1'
 const SETTINGS_KEY = 'open-whiteboard-tools-v1'
 const COLORS = ['#171717', '#2563eb', '#dc6b43', '#16856b', '#8b5cf6']
 const MIN_SCALE = 0.08
+// One board moderator: this name may delete anything on the board.
+const ADMIN_NAME = 'betatester250512'
+const nameKey = (value: string | undefined) => (value || '').replace(/\s+/g, '').toLowerCase()
+const isAdmin = (value: string | undefined) => nameKey(value) === ADMIN_NAME
 const MAX_SCALE = 2.5
-const SIZES: [number, string][] = [
-  [2, 'Fine'],
-  [4, 'Medium'],
-  [8, 'Bold'],
-]
 const ICONS: Record<string, string> = {
   select: 'M5 3l14 7-6 2-2 6z',
   draw: 'M4 20l1-4L16 5l3 3L8 19z',
@@ -94,11 +101,17 @@ let snap: Item[] | null = null
 let cur = { x: 0, y: 0 }
 let dialog: 'text' | 'note' | 'link' | null = null
 let openedAt = 0
+let authorPop: HTMLDivElement | null = null
+let authorTimer = 0
 
+let textSize = 22
+let noteScale = 1
 try {
-  const stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') as { color?: unknown; width?: unknown }
+  const stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') as { color?: unknown; width?: unknown; textSize?: unknown; noteScale?: unknown }
   if (typeof stored.color === 'string' && stored.color) color = stored.color
   if (typeof stored.width === 'number') width = stored.width
+  if (typeof stored.textSize === 'number') textSize = stored.textSize
+  if (typeof stored.noteScale === 'number') noteScale = stored.noteScale
 } catch {
   /* ignore unreadable settings */
 }
@@ -114,6 +127,14 @@ function warnStorage() {
   document.body.appendChild(n)
   setTimeout(() => n.remove(), 15000)
 }
+function flash(message: string) {
+  const n = document.createElement('div')
+  n.className = 'storage-warning'
+  n.textContent = message
+  n.onclick = () => n.remove()
+  document.body.appendChild(n)
+  window.setTimeout(() => n.remove(), 4500)
+}
 function save() {
   try {
     localStorage.setItem(KEY, JSON.stringify(items))
@@ -123,7 +144,7 @@ function save() {
 }
 function saveSettings() {
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ color, width }))
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ color, width, textSize, noteScale }))
   } catch {
     /* storage unavailable (private mode, quota) */
   }
@@ -164,6 +185,18 @@ function applyOp(op: Op) {
     items = exists ? items.map((i) => (i.id === op.item.id ? op.item : i)) : items.concat([op.item])
   } else if (op.op === 'move') {
     items = items.map((i) => (i.id === op.id ? { ...i, x: op.x, y: op.y } : i))
+  } else if (op.op === 'pin') {
+    items = items.map((i) => (i.id === op.id ? { ...i, pinned: op.pinned } : i))
+  } else if (op.op === 'like') {
+    items = items.map((i) => {
+      if (i.id !== op.id) return i
+      const likes = (i.likes || []).filter((n) => typeof n === 'string' && n.trim())
+      const mine = likes.find((n) => n.trim().toLowerCase() === op.by.trim().toLowerCase())
+      const next = op.liked ? (mine ? likes : likes.concat(op.by.trim())) : likes.filter((n) => n !== mine)
+      return { ...i, likes: next.slice(0, 100) }
+    })
+  } else if (op.op === 'remove') {
+    items = items.filter((i) => i.id !== op.id)
   } else {
     const gone = new Set(op.ids)
     items = items.filter((i) => !gone.has(i.id))
@@ -183,6 +216,21 @@ function readOp(value: unknown): Op | null {
       ? { op: 'move', id: raw.id, x: raw.x, y: raw.y }
       : null
   }
+  if (raw.op === 'pin') {
+    return typeof raw.id === 'string' && typeof raw.pinned === 'boolean'
+      ? { op: 'pin', id: raw.id, pinned: raw.pinned }
+      : null
+  }
+  if (raw.op === 'like') {
+    return typeof raw.id === 'string' && typeof raw.by === 'string' && typeof raw.liked === 'boolean'
+      ? { op: 'like', id: raw.id, by: raw.by, liked: raw.liked }
+      : null
+  }
+  if (raw.op === 'remove') {
+    return typeof raw.id === 'string' && typeof raw.by === 'string'
+      ? { op: 'remove', id: raw.id, by: raw.by }
+      : null
+  }
   if (raw.op === 'delete' && Array.isArray(raw.ids) && raw.ids.every((id) => typeof id === 'string')) {
     return { op: 'delete', ids: raw.ids as string[] }
   }
@@ -197,8 +245,8 @@ function exec(op: Op) {
   render()
   flush()
 }
-function record(forward: Op, undo: Op[]) {
-  hist = hist.slice(-39).concat([{ forward, undo }])
+function record(forward: Op | Op[], undo: Op[]) {
+  hist = hist.slice(-39).concat([{ forward: Array.isArray(forward) ? forward : [forward], undo }])
   redo = []
   btns()
 }
@@ -212,6 +260,16 @@ async function flush() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(queue[0]),
       })
+      if (response.status === 403) {
+        // Refused (e.g. deleting someone else's note): drop it instead of
+        // retrying forever, then restore the server's board.
+        const data = (await response.json().catch(() => null)) as { error?: unknown } | null
+        queue.shift()
+        writeQueue()
+        flash(typeof data?.error === 'string' ? data.error : 'Only the person who wrote this can delete it.')
+        void pull()
+        continue
+      }
       if (!response.ok) throw new Error('Could not save to the shared board.')
       queue.shift()
       writeQueue()
@@ -379,6 +437,15 @@ $('nameanon').onclick = () => {
   setName('')
   closeMenu()
 }
+function leaveBoard() {
+  closeMenu()
+  hideAuthor()
+  const who = $('who').textContent || ''
+  $<HTMLInputElement>('name').value = who === 'Anonymous' ? '' : who
+  $('board').hidden = true
+  $('welcome').hidden = false
+}
+$('backhome').onclick = leaveBoard
 document.addEventListener('pointerdown', (e) => {
   if (!menu.hidden && !menu.contains(e.target as Node) && e.target !== $('who')) closeMenu()
 })
@@ -434,24 +501,31 @@ function render() {
         lineCap: 'round',
         lineJoin: 'round',
         tension: 0.35,
-        listening: false,
+        listening: drag,
+      })
+      // A click shows who drew the line, and (for the moderator) a Delete button.
+      node.on('click tap', (e) => {
+        if (tool !== 'select') return
+        e.cancelBubble = true
+        showAuthor(it)
       })
     } else if (it.kind === 'text') {
       node = new Konva.Text({
         x: it.x,
         y: it.y,
         text: it.text,
-        fontSize: 22,
+        fontSize: it.fontSize || 22,
         fontFamily: 'DM Sans, sans-serif',
         fill: it.color,
         draggable: drag,
       })
     } else if (it.kind === 'note') {
-      const group = new Konva.Group({ x: it.x, y: it.y, draggable: drag })
+      const nScale = it.scale || 1
+      const group = new Konva.Group({ x: it.x, y: it.y, draggable: drag && !it.pinned })
       group.add(
         new Konva.Rect({
-          width: 190,
-          height: 130,
+          width: 190 * nScale,
+          height: 130 * nScale,
           fill: it.color,
           cornerRadius: 5,
           shadowColor: '#000',
@@ -463,15 +537,59 @@ function render() {
         new Konva.Text({
           x: 14,
           y: 14,
-          width: 162,
-          height: 104,
+          width: 162 * nScale,
+          height: 104 * nScale,
           text: it.text,
-          fontSize: 17,
+          fontSize: 17 * nScale,
           fill: '#333',
           wrap: 'word',
           fontFamily: 'DM Sans, sans-serif',
         }),
       )
+      const noteLikes = (it.likes || []).filter((n) => typeof n === 'string' && !!n.trim())
+      if (noteLikes.length) {
+        const badge = new Konva.Group({ x: -11, y: -11, listening: drag })
+        badge.add(
+          new Konva.Circle({
+            radius: 14,
+            fill: '#fff',
+            stroke: '#f1d9de',
+            strokeWidth: 1,
+            shadowColor: '#000',
+            shadowBlur: 6,
+            shadowOpacity: 0.12,
+          }),
+        )
+        badge.add(
+          new Konva.Text({ x: -8, y: -10, text: '❤️', fontSize: 16, listening: false, fontFamily: 'DM Sans, sans-serif' }),
+        )
+        if (noteLikes.length > 1) {
+          badge.add(
+            new Konva.Text({
+              x: 12,
+              y: -7,
+              text: String(noteLikes.length),
+              fontSize: 12,
+              fontStyle: 'bold',
+              fill: '#b42318',
+              listening: false,
+              fontFamily: 'DM Sans, sans-serif',
+            }),
+          )
+        }
+        badge.on('click tap', (e) => {
+          e.cancelBubble = true
+          showLikes(it)
+        })
+        group.add(badge)
+      }
+      if (it.pinned) {
+        const w = 190 * nScale
+        group.add(new Konva.Circle({ x: w - 17, y: 17, radius: 12, fill: '#171717', opacity: 0.82 }))
+        group.add(
+          new Konva.Text({ x: w - 25, y: 9, text: '📌', fontSize: 13, listening: false, fontFamily: 'DM Sans, sans-serif' }),
+        )
+      }
       node = group
     } else {
       const group = new Konva.Group({ x: it.x, y: it.y })
@@ -489,11 +607,14 @@ function render() {
           fontFamily: 'DM Sans, sans-serif',
         }),
       )
-      group.on('click tap', () => {
-        if (tool === 'select') window.open(it.url || '', '_blank', 'noopener,noreferrer')
-      })
       node = group
     }
+    node.on('click tap', (e) => {
+      if (tool !== 'select') return
+      e.cancelBubble = true
+      showAuthor(it)
+      if (it.kind === 'link') window.open(it.url || '', '_blank', 'noopener,noreferrer')
+    })
     if (it.kind !== 'stroke') node.on('dragend', () => moved(it.id, node))
     layer.add(node as Konva.Group)
   })
@@ -504,6 +625,119 @@ function render() {
   updatePreview()
 }
 
+function escapeHtml(s: string) {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+function hideAuthor() {
+  if (authorPop) authorPop.hidden = true
+}
+function sameName(a: string | undefined, b: string) {
+  const left = (a || '').trim() || 'Anonymous'
+  const right = (b || '').trim() || 'Anonymous'
+  return left.toLowerCase() === right.toLowerCase()
+}
+function ensurePop(): HTMLDivElement {
+  if (!authorPop) {
+    authorPop = document.createElement('div')
+    authorPop.className = 'author-pop'
+    document.body.appendChild(authorPop)
+  }
+  return authorPop
+}
+function placePop(wx: number, wy: number, popW: number) {
+  const pop = ensurePop()
+  // Show it first so the real width is known: the buttons need to stay on screen.
+  pop.hidden = false
+  const width = pop.offsetWidth || popW
+  const scale = stage.scaleX()
+  const sx = wx * scale + stage.x()
+  const sy = wy * scale + stage.y()
+  const rect = stage.container().getBoundingClientRect()
+  let left = rect.left + sx + 12
+  let top = rect.top + sy - 44
+  if (left + width > window.innerWidth - 8) left = window.innerWidth - width - 8
+  if (left < 8) left = 8
+  if (top < 8) top = rect.top + sy + 12
+  pop.style.left = left + 'px'
+  pop.style.top = top + 'px'
+}
+function noteLikes(it: Item) {
+  return (it.likes || []).filter((name): name is string => typeof name === 'string' && !!name.trim())
+}
+function showLikes(it: Item) {
+  const likes = noteLikes(it)
+  const pop = ensurePop()
+  pop.className = 'author-pop likes-pop has-action'
+  pop.innerHTML =
+    `<span class="likes-title">❤️ Liked by</span><span class="likes-names">${likes.map(escapeHtml).join(', ')}</span>`
+  placePop(it.x ?? 0, it.y ?? 0, 200)
+  window.clearTimeout(authorTimer)
+}
+function showAuthor(it: Item) {
+  const pop = ensurePop()
+  const name = (it.author || '').trim() || 'Anonymous'
+  const initial = name === 'Anonymous' ? 'A' : name.charAt(0).toUpperCase()
+  const canPin = it.kind === 'note'
+  const canLike = it.kind === 'note'
+  const liked = canLike && noteLikes(it).some((n) => sameName(n, presenceName()))
+  // The moderator may delete anything. Everyone else may delete only a note or
+  // text written under the same name.
+  const canDelete =
+    isAdmin(presenceName()) || ((it.kind === 'note' || it.kind === 'text') && sameName(it.author, presenceName()))
+  pop.className = 'author-pop'
+  pop.innerHTML =
+    `<span class="author-avatar">${initial}</span><span class="author-name">${escapeHtml(name)}</span>` +
+    (canLike
+      ? `<button type="button" class="author-like${liked ? ' on' : ''}">${liked ? '♥ Liked' : '♡ Like'}</button>`
+      : '') +
+    (canPin ? `<button type="button" class="author-pin">📌 ${it.pinned ? 'Unpin' : 'Pin'}</button>` : '') +
+    (canDelete ? `<button type="button" class="author-del">Delete</button>` : '')
+  const hasActions = canPin || canLike || canDelete
+  pop.classList.toggle('has-action', hasActions)
+  if (canLike) {
+    const btn = pop.querySelector('.author-like') as HTMLButtonElement | null
+    if (btn) btn.onclick = () => toggleLike(it)
+  }
+  if (canPin) {
+    const btn = pop.querySelector('.author-pin') as HTMLButtonElement | null
+    if (btn) btn.onclick = () => togglePin(it)
+  }
+  if (canDelete) {
+    const btn = pop.querySelector('.author-del') as HTMLButtonElement | null
+    if (btn) btn.onclick = () => deleteItem(it)
+  }
+  let wx = it.x ?? 0
+  let wy = it.y ?? 0
+  if (it.kind === 'stroke' && Array.isArray(it.points) && it.points.length >= 2) {
+    wx = it.points[0]
+    wy = it.points[1]
+  }
+  placePop(wx, wy, 180)
+  window.clearTimeout(authorTimer)
+  // A note with actions stays until the board is tapped.
+  if (!hasActions) authorTimer = window.setTimeout(hideAuthor, 4000)
+}
+function toggleLike(it: Item) {
+  const me = presenceName()
+  const liked = noteLikes(it).some((n) => sameName(n, me))
+  exec({ op: 'like', id: it.id, by: me, liked: !liked })
+  const updated = items.find((i) => i.id === it.id)
+  if (updated) showAuthor(updated)
+}
+function deleteItem(it: Item) {
+  const op: Op = { op: 'remove', id: it.id, by: presenceName() }
+  record(op, [{ op: 'add', item: it }])
+  exec(op)
+  hideAuthor()
+}
+function togglePin(it: Item) {
+  const next = !it.pinned
+  const op: Op = { op: 'pin', id: it.id, pinned: next }
+  record(op, [{ op: 'pin', id: it.id, pinned: !!it.pinned }])
+  exec(op)
+  const updated = items.find((i) => i.id === it.id)
+  if (updated) showAuthor(updated)
+}
 function brush() {
   return Math.max(width, 1) / 2
 }
@@ -529,6 +763,14 @@ function updatePreview() {
   dot.strokeWidth(erase ? 1 / stage.scaleX() : 0)
   dot.visible(true)
   layer.batchDraw()
+}
+
+function showCoords() {
+  const p = stage.getPointerPosition()
+  if (!p) return
+  const s = stage.scaleX()
+  $('coords').textContent =
+    'x ' + Math.round((p.x - stage.x()) / s) + ' · y ' + Math.round((p.y - stage.y()) / s)
 }
 
 function syncGrid() {
@@ -565,12 +807,12 @@ $('undo').onclick = () => {
 $('redo').onclick = () => {
   const step = redo.pop()
   if (!step) return
-  exec(step.forward)
+  for (const op of step.forward) exec(op)
   hist.push(step)
   btns()
 }
 
-// ---------- Eraser (distance to line segments, no new objects) ----------
+// ---------- Eraser (only the part under the eraser is removed) ----------
 function distSeg(px: number, py: number, ax: number, ay: number, bx: number, by: number) {
   const dx = bx - ax
   const dy = by - ay
@@ -587,10 +829,81 @@ function hit(it: Item, x: number, y: number, r: number) {
   }
   return false
 }
+// Parts of a segment that lie outside the eraser circle, as [start,end]
+// fractions along the segment. Splitting at the edge means a stroke is only
+// broken where the eraser actually passes, rather than deleted as a whole.
+function outsideSpans(cx: number, cy: number, r: number, ax: number, ay: number, bx: number, by: number) {
+  const dx = bx - ax
+  const dy = by - ay
+  const len2 = dx * dx + dy * dy
+  if (len2 === 0) return Math.hypot(ax - cx, ay - cy) > r ? [[0, 1] as [number, number]] : []
+  const fx = ax - cx
+  const fy = ay - cy
+  const bq = 2 * (fx * dx + fy * dy)
+  const cq = fx * fx + fy * fy - r * r
+  const disc = bq * bq - 4 * len2 * cq
+  if (disc <= 0) {
+    const t = Math.max(0, Math.min(1, -bq / (2 * len2)))
+    const inside = Math.hypot(ax + dx * t - cx, ay + dy * t - cy) <= r
+    return inside ? [] : [[0, 1] as [number, number]]
+  }
+  const sq = Math.sqrt(disc)
+  const t0 = (-bq - sq) / (2 * len2)
+  const t1 = (-bq + sq) / (2 * len2)
+  const spans: [number, number][] = []
+  if (t0 > 0) spans.push([0, Math.min(1, t0)])
+  if (t1 < 1) spans.push([Math.max(0, t1), 1])
+  return spans
+}
+function splitStroke(it: Item, cx: number, cy: number, r: number) {
+  const p = it.points || []
+  const reach = r + (it.width || 0) / 2
+  const pieces: number[][] = []
+  let run: number[] | null = null
+  let continuing = false
+  const flush = () => {
+    if (run && run.length >= 4) pieces.push(run)
+    run = null
+    continuing = false
+  }
+  for (let i = 0; i + 3 < p.length; i += 2) {
+    const ax = p[i]
+    const ay = p[i + 1]
+    const bx = p[i + 2]
+    const by = p[i + 3]
+    const spans = outsideSpans(cx, cy, reach, ax, ay, bx, by)
+    for (const [t0, t1] of spans) {
+      const sx = t0 === 0 ? ax : ax + (bx - ax) * t0
+      const sy = t0 === 0 ? ay : ay + (by - ay) * t0
+      const ex = t1 === 1 ? bx : ax + (bx - ax) * t1
+      const ey = t1 === 1 ? by : ay + (by - ay) * t1
+      if (continuing && run && t0 === 0) {
+        run.push(ex, ey)
+      } else {
+        flush()
+        run = [sx, sy, ex, ey]
+      }
+      continuing = t1 === 1
+      if (!continuing) flush()
+    }
+    if (!spans.length) flush()
+  }
+  flush()
+  return pieces.map((points) => ({ ...it, id: uid(), points }))
+}
 function eraseAt(p: { x: number; y: number }) {
   const r = eraserRadius()
-  const next = items.filter((it) => !hit(it, p.x, p.y, r))
-  if (next.length !== items.length) {
+  let changed = false
+  const next: Item[] = []
+  for (const it of items) {
+    if (it.kind !== 'stroke' || !hit(it, p.x, p.y, r)) {
+      next.push(it)
+      continue
+    }
+    changed = true
+    next.push(...splitStroke(it, p.x, p.y, r))
+  }
+  if (changed) {
     items = next
     render()
   }
@@ -626,18 +939,26 @@ stage.on('mousemove touchmove', () => {
   } else if (erasing) {
     eraseAt(world())
   }
+  showCoords()
   updatePreview()
 })
 function release() {
   if (erasing) {
     erasing = false
     if (snap) {
-      const remaining = new Set(items.map((i) => i.id))
-      const removed = snap.filter((i) => !remaining.has(i.id))
-      if (removed.length) {
-        const op: Op = { op: 'delete', ids: removed.map((i) => i.id) }
-        record(op, removed.map((item) => ({ op: 'add', item }) as Op))
-        exec(op)
+      const before = new Set(snap.map((i) => i.id))
+      const after = new Set(items.map((i) => i.id))
+      const removed = snap.filter((i) => !after.has(i.id))
+      const added = items.filter((i) => !before.has(i.id))
+      if (removed.length || added.length) {
+        const forward: Op[] = []
+        if (removed.length) forward.push({ op: 'delete', ids: removed.map((i) => i.id) })
+        for (const item of added) forward.push({ op: 'add', item })
+        const undo: Op[] = []
+        if (added.length) undo.push({ op: 'delete', ids: added.map((i) => i.id) })
+        for (const item of removed) undo.push({ op: 'add', item })
+        record(forward, undo)
+        for (const op of forward) exec(op)
       }
     }
     snap = null
@@ -646,7 +967,7 @@ function release() {
   if (!drawing) return
   drawing = false
   if (pts.length >= 4) {
-    const item: Item = { id: uid(), kind: 'stroke', points: pts, color: color, width: width }
+    const item: Item = { id: uid(), kind: 'stroke', points: pts, color: color, width: width, author: presenceName() }
     record({ op: 'add', item }, [{ op: 'delete', ids: [item.id] }])
     exec({ op: 'add', item })
   }
@@ -656,6 +977,9 @@ function release() {
   updatePreview()
 }
 stage.on('mouseup touchend mouseleave', release)
+stage.on('click tap', (e) => {
+  if (e.target === stage) hideAuthor()
+})
 
 // ---------- Zoom ----------
 function setScale(scale: number, anchor: { x: number; y: number }) {
@@ -668,6 +992,7 @@ function setScale(scale: number, anchor: { x: number; y: number }) {
   stage.batchDraw()
   syncGrid()
   saveView()
+  showCoords()
 }
 stage.on('wheel', (e) => {
   e.evt.preventDefault()
@@ -681,6 +1006,7 @@ stage.on('wheel', (e) => {
 stage.on('dragmove dragend', () => {
   syncGrid()
   saveView()
+  showCoords()
 })
 function zoomBy(f: number) {
   setScale(stage.scaleX() * f, { x: stage.width() / 2, y: stage.height() / 2 })
@@ -695,6 +1021,7 @@ $('zlabel').onclick = () => {
   stage.batchDraw()
   syncGrid()
   saveView()
+  showCoords()
   updatePreview()
 }
 
@@ -769,6 +1096,7 @@ host.addEventListener(
     stage.batchDraw()
     syncGrid()
     saveView()
+    showCoords()
   },
   { passive: false },
 )
@@ -792,6 +1120,7 @@ function setTool(t: Tool) {
   Array.prototype.forEach.call($('tools').children, (b: HTMLElement) => {
     b.classList.toggle('active', b.dataset.tool === t)
   })
+  renderSizes()
   render()
   updatePreview()
 }
@@ -828,28 +1157,47 @@ $<HTMLInputElement>('custom').addEventListener('input', (e) => {
   setColor((e.target as HTMLInputElement).value)
 })
 
-SIZES.forEach(([w, label]) => {
-  const b = document.createElement('button')
-  b.className = 'size-dot' + (w === width ? ' chosen' : '')
-  b.dataset.width = String(w)
-  b.title = label + ' brush'
-  b.setAttribute('aria-label', label + ' brush')
-  const i = document.createElement('i')
-  const px = Math.min(4 + w, 15)
-  i.style.width = px + 'px'
-  i.style.height = px + 'px'
-  b.appendChild(i)
-  b.onclick = () => {
-    width = w
-    live.strokeWidth(w)
-    Array.prototype.forEach.call($('sizes').children, (x: HTMLElement) => {
-      x.classList.toggle('chosen', x.dataset.width === String(w))
-    })
-    saveSettings()
-    updatePreview()
-  }
-  $('sizes').appendChild(b)
-})
+function sizePreset(t: Tool) {
+  if (t === 'text') return { values: [18, 26, 36], labels: ['Small', 'Medium', 'Large'] }
+  if (t === 'note') return { values: [1, 2, 3], labels: ['1x', '2x', '3x'] }
+  return { values: [2, 4, 8], labels: ['Fine', 'Medium', 'Bold'] }
+}
+function currentSizeValue(t: Tool) {
+  if (t === 'text') return textSize
+  if (t === 'note') return noteScale
+  return width
+}
+function renderSizes() {
+  const group = $('sizes')
+  group.innerHTML = ''
+  const preset = sizePreset(tool)
+  const curVal = currentSizeValue(tool)
+  preset.values.forEach((w, idx) => {
+    const b = document.createElement('button')
+    b.className = 'size-dot' + (w === curVal ? ' chosen' : '')
+    b.dataset.value = String(w)
+    b.title = preset.labels[idx] + ' size'
+    b.setAttribute('aria-label', preset.labels[idx] + ' size')
+    const i = document.createElement('i')
+    const px = tool === 'note' ? 6 + w * 3 : tool === 'text' ? 8 + (idx + 1) * 3 : Math.min(4 + w, 15)
+    i.style.width = px + 'px'
+    i.style.height = px + 'px'
+    b.appendChild(i)
+    b.onclick = () => {
+      if (tool === 'text') textSize = w
+      else if (tool === 'note') noteScale = w
+      else {
+        width = w
+        live.strokeWidth(w)
+      }
+      saveSettings()
+      updatePreview()
+      renderSizes()
+    }
+    group.appendChild(b)
+  })
+}
+renderSizes()
 setColor(color)
 $('help').onclick = () => {
   $('hint').hidden = !$('hint').hidden
@@ -897,7 +1245,7 @@ function addItem() {
     try {
       const u = new URL(url)
       if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('unsupported protocol')
-      it = { id: uid(), kind: 'link', x: p.x, y: p.y, url: u.href }
+      it = { id: uid(), kind: 'link', x: p.x, y: p.y, url: u.href, author: presenceName() }
     } catch {
       $('merr').textContent = 'Enter a valid web link, like example.com.'
       return
@@ -907,8 +1255,8 @@ function addItem() {
     if (!t) return
     it =
       dialog === 'text'
-        ? { id: uid(), kind: 'text', x: p.x, y: p.y, text: t, color: color }
-        : { id: uid(), kind: 'note', x: p.x, y: p.y, text: t, color: '#fff2b8' }
+        ? { id: uid(), kind: 'text', x: p.x, y: p.y, text: t, color: color, fontSize: textSize, author: presenceName() }
+        : { id: uid(), kind: 'note', x: p.x, y: p.y, text: t, color: '#fff2b8', scale: noteScale, author: presenceName() }
   }
   closeDialog()
   record({ op: 'add', item: it }, [{ op: 'delete', ids: [it.id] }])
@@ -919,7 +1267,7 @@ function addItem() {
 window.addEventListener('pagehide', () => {
   if (drawing && pts.length >= 4) {
     drawing = false
-    const item: Item = { id: uid(), kind: 'stroke', points: pts, color: color, width: width }
+    const item: Item = { id: uid(), kind: 'stroke', points: pts, color: color, width: width, author: presenceName() }
     pts = []
     applyOp({ op: 'add', item })
     queue.push({ op: 'add', item })

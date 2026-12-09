@@ -20,8 +20,19 @@ type Item = {
   width?: number
   points?: number[]
   url?: string
+  author?: string
+  fontSize?: number
+  scale?: number
+  pinned?: boolean
+  likes?: string[]
 }
-type Op = { op: 'add'; item: Item } | { op: 'move'; id: string; x: number; y: number } | { op: 'delete'; ids: string[] }
+type Op =
+  | { op: 'add'; item: Item }
+  | { op: 'move'; id: string; x: number; y: number }
+  | { op: 'pin'; id: string; pinned: boolean }
+  | { op: 'like'; id: string; by: string; liked: boolean }
+  | { op: 'remove'; id: string; by: string }
+  | { op: 'delete'; ids: string[] }
 
 type Env = {
   ASSETS: Fetcher
@@ -32,6 +43,10 @@ type Env = {
 const ROOM = 'board:main'
 const MAX_BODY = 128 * 1024
 const KINDS = new Set<string>(['stroke', 'text', 'note', 'link'])
+// One board moderator: this name may delete anything on the board.
+// Spaces and letter case are ignored, so "BETA TESTER 250512" also matches.
+const ADMIN_NAME = 'betatester250512'
+const nameKey = (value: string) => (value || '').replace(/\s+/g, '').toLowerCase()
 
 const isId = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value)
@@ -45,6 +60,22 @@ function readItem(value: unknown): Item | null {
   const raw = value as Record<string, unknown>
   if (!isId(raw.id) || typeof raw.kind !== 'string' || !KINDS.has(raw.kind)) return null
   const item: Item = { id: raw.id, kind: raw.kind as Kind }
+  if (raw.author !== undefined) {
+    if (typeof raw.author !== 'string' || !raw.author.trim() || raw.author.length > 32) return null
+    item.author = raw.author.trim()
+  }
+  if (raw.fontSize !== undefined) {
+    if (typeof raw.fontSize !== 'number' || !Number.isFinite(raw.fontSize) || raw.fontSize < 8 || raw.fontSize > 96) return null
+    item.fontSize = raw.fontSize
+  }
+  if (raw.scale !== undefined) {
+    if (typeof raw.scale !== 'number' || !Number.isFinite(raw.scale) || raw.scale < 1 || raw.scale > 3) return null
+    item.scale = raw.scale
+  }
+  if (raw.pinned !== undefined) {
+    if (typeof raw.pinned !== 'boolean') return null
+    item.pinned = raw.pinned
+  }
   if (raw.kind === 'stroke') {
     if (!Array.isArray(raw.points) || raw.points.length < 4 || raw.points.length > 6000) return null
     if (!raw.points.every(isNum)) return null
@@ -85,6 +116,19 @@ function readOp(value: unknown): Op | null {
   }
   if (raw.op === 'move') {
     return isId(raw.id) && isNum(raw.x) && isNum(raw.y) ? { op: 'move', id: raw.id, x: raw.x, y: raw.y } : null
+  }
+  if (raw.op === 'pin') {
+    return isId(raw.id) && typeof raw.pinned === 'boolean'
+      ? { op: 'pin', id: raw.id, pinned: raw.pinned }
+      : null
+  }
+  if (raw.op === 'like') {
+    return isId(raw.id) && isText(raw.by, 32) && typeof raw.liked === 'boolean'
+      ? { op: 'like', id: raw.id, by: raw.by.trim(), liked: raw.liked }
+      : null
+  }
+  if (raw.op === 'remove') {
+    return isId(raw.id) && isText(raw.by, 32) ? { op: 'remove', id: raw.id, by: raw.by.trim() } : null
   }
   if (raw.op === 'delete') {
     if (!Array.isArray(raw.ids) || raw.ids.length === 0 || raw.ids.length > 300) return null
@@ -155,6 +199,51 @@ app.post('/api/board', async (c) => {
       await c.env.DB.prepare("UPDATE items SET data = json_set(data, '$.x', ?, '$.y', ?), updated_at = ? WHERE id = ?")
         .bind(op.x, op.y, now, op.id)
         .run()
+    } else if (op.op === 'pin') {
+      await c.env.DB.prepare("UPDATE items SET data = json_set(data, '$.pinned', json(?)), updated_at = ? WHERE id = ?")
+        .bind(op.pinned ? 'true' : 'false', now, op.id)
+        .run()
+    } else if (op.op === 'like') {
+      // Likes live on the note itself, so a note shows one heart with the names
+      // of everyone who liked it. Names are compared case-insensitively.
+      const row = await c.env.DB.prepare('SELECT data FROM items WHERE id = ?').bind(op.id).first<{ data: string }>()
+      if (row) {
+        let stored: Item | null = null
+        try {
+          const parsed = JSON.parse(row.data) as Item
+          if (parsed && typeof parsed === 'object') stored = parsed
+        } catch {
+          /* an unreadable row simply cannot be liked */
+        }
+        if (stored) {
+          const likes = (Array.isArray(stored.likes) ? stored.likes : []).filter(
+            (name): name is string => typeof name === 'string' && !!name.trim(),
+          )
+          const mine = likes.find((name) => name.trim().toLowerCase() === op.by.toLowerCase())
+          const next = op.liked ? (mine ? likes : likes.concat(op.by)) : likes.filter((name) => name !== mine)
+          stored.likes = next.slice(0, 100)
+          await c.env.DB.prepare('UPDATE items SET data = ?, updated_at = ? WHERE id = ?')
+            .bind(JSON.stringify(stored), now, op.id)
+            .run()
+        }
+      }
+    } else if (op.op === 'remove') {
+      // The moderator may delete anything. Everyone else may delete only the
+      // item written under their own name.
+      const row = await c.env.DB.prepare('SELECT data FROM items WHERE id = ?').bind(op.id).first<{ data: string }>()
+      if (row) {
+        let author = ''
+        try {
+          const stored = JSON.parse(row.data) as { author?: unknown }
+          if (typeof stored?.author === 'string') author = stored.author
+        } catch {
+          /* unreadable row: never deletable */
+        }
+        if (nameKey(op.by) !== ADMIN_NAME && nameKey(author) !== nameKey(op.by)) {
+          return c.json({ error: 'Only the person who wrote this can delete it.' }, 403)
+        }
+        await c.env.DB.prepare('DELETE FROM items WHERE id = ?').bind(op.id).run()
+      }
     } else {
       const statement = c.env.DB.prepare('DELETE FROM items WHERE id = ?')
       await c.env.DB.batch(op.ids.map((id) => statement.bind(id)))
