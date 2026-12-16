@@ -31,9 +31,3 @@ canvas still saves locally and to D1, and the header shows “Reconnecting…”
 - `src/worker/index.ts` is the Cloudflare Worker: `/api/board` (snapshot and
   changes), `/api/realtime/ticket`, plus the leftover `/api/subscribe` stub.
 - `src/styles.css` holds all the styling.
-
-## Deploy with Freebuff Sites
-
-`deploy.json` points at the build output and enables managed realtime. After
-`bun run build`, deploy it with the `sites_deploy` tool (or the Sites API) from
-this directory. The `DB` D1 database must exist in the target environment.
