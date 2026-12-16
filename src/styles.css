@@ -57,7 +57,7 @@ h1 span{color:#aaa9a3}
 .d1{right:10%;top:34%;font-family:Georgia,serif;font-style:italic;font-size:19px;transform:rotate(8deg)}
 .d2{right:17%;bottom:23%;font-size:75px}
 .d3{left:9%;bottom:24%;font-size:12px;transform:rotate(-8deg)}
-.board-app{height:100vh;height:100dvh;overflow:hidden;background:#fff;position:relative;overscroll-behavior:none}
+.board-app{height:100vh;height:100dvh;overflow:hidden;background:#fff;position:relative;overscroll-behavior:none;touch-action:manipulation}
 .board-app::after{content:'';position:absolute;inset:0;border:6px solid #c8ddf7;pointer-events:none;z-index:9}
 .board-header{height:var(--header);border-bottom:1px solid #efefed;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 max(14px,env(safe-area-inset-left));position:relative;z-index:2;background:#fff;user-select:none}
 .board-header .brand{font-size:15px}
@@ -174,10 +174,86 @@ h1 span{color:#aaa9a3}
 .hc-note{animation:none;opacity:var(--o,.55)}
 }
 @media(pointer:coarse){
-.tool-button{padding:11px 9px}
-.small-tool,.icon-button{padding:11px}
-.color-dot{width:20px;height:20px}
-.size-dot{width:30px;height:30px}
-.user-chip{padding:9px 10px}
-.zoom-label{padding:8px 4px}
+.board-app{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.board-app input,.board-app textarea{-webkit-user-select:text;user-select:text}
+.back-home{top:10px;left:10px;width:44px;height:44px;border-radius:11px}
+.back-home svg{width:20px;height:20px}
+.board-header{padding:0 max(12px,env(safe-area-inset-left))}
+.icon-button,.small-tool{min-width:44px;min-height:44px;padding:0}
+.icon-button svg,.small-tool svg{width:21px;height:21px}
+.user-chip{min-height:44px;padding:0 10px;font-size:13px}
+.board-user{padding:2px 4px 2px 8px}
+.name-menu{padding:16px;gap:10px}
+.name-menu input{padding:12px;font-size:16px}
+.name-save{min-height:44px;font-size:14px}
+.name-link{min-height:44px;font-size:13px}
+.author-pop{padding:6px 10px 6px 6px;font-size:14px;gap:10px}
+.author-pop.has-action{padding-right:6px}
+.author-avatar{width:34px;height:34px;flex:0 0 34px;font-size:14px}
+.author-like,.author-pin,.author-del{min-height:44px;padding:0 14px;font-size:13px}
+.likes-pop{padding:12px 16px}
+.likes-title,.likes-names{font-size:14px}
+.bottom-dock{padding:10px 12px;row-gap:8px}
+.tool-button{min-width:44px;min-height:44px;padding:0 11px;font-size:13px}
+.tool-button svg{width:21px;height:21px}
+.tool-group,.color-group{gap:4px}
+.color-dot{width:34px;height:34px;padding:8px;border:0;background-clip:content-box!important;outline-offset:-6px}
+.color-input{width:34px;height:34px}
+.size-dot{width:44px;height:44px}
+.zoom-label{min-width:48px;min-height:44px;font-size:13px;padding:0 6px}
+.canvas-hint{font-size:12px;padding:9px 14px}
+.modal-close{min-width:44px;min-height:44px;right:10px;top:10px}
+.add-modal{padding:24px}
+.add-modal input,.add-modal textarea{padding:14px;font-size:16px}
+.entry-card input{min-height:48px;font-size:16px}
+.primary-button{min-height:48px;font-size:15px}
+}
+@media(pointer:coarse) and (min-width:900px) and (min-height:600px){
+.board-app{--header:84px}
+.board-header{padding:0 max(24px,env(safe-area-inset-left))}
+.board-header .brand{font-size:19px;gap:12px}
+.board-header .brand-mark{font-size:34px}
+.board-header .brand-beta{font-size:11px}
+.header-right{gap:16px}
+.coord-pill{font-size:14px;padding:10px 14px}
+.user-chip{font-size:15px;padding:0 14px;max-width:220px}
+.board-user{padding:3px 6px 3px 12px}
+.board-user-label{font-size:11px}
+.board-user-caret{width:18px;height:18px}
+.icon-button{min-width:48px;min-height:48px}
+.icon-button svg{width:23px;height:23px}
+.back-home{top:18px;left:18px;width:52px;height:52px;border-radius:13px}
+.back-home svg{width:23px;height:23px}
+.bottom-dock{bottom:calc(28px + env(safe-area-inset-bottom));padding:12px 16px;column-gap:14px;row-gap:10px;border-radius:18px}
+.tool-button{min-height:52px;padding:0 16px;gap:9px;font-size:15px}
+.tool-button span{display:none}
+.tool-button svg{width:23px;height:23px}
+.tool-group,.color-group{gap:6px}
+.color-dot{width:40px;height:40px;padding:10px;outline-offset:-8px}
+.color-input{width:40px;height:40px}
+.size-dot{width:48px;height:48px}
+.zoom-label{min-width:60px;min-height:48px;font-size:15px}
+.dock-divider{height:34px}
+.canvas-hint{font-size:14px;padding:11px 18px}
+.author-pop{font-size:15px;padding:7px 14px 7px 7px}
+.author-avatar{width:38px;height:38px;flex:0 0 38px;font-size:15px}
+.author-like,.author-pin,.author-del{min-height:48px;padding:0 18px;font-size:14px}
+.likes-pop{max-width:300px;padding:14px 18px}
+.likes-title,.likes-names{font-size:15px}
+.name-menu{width:320px;padding:20px;gap:12px}
+.name-menu label{font-size:13px}
+.name-menu input{font-size:17px;padding:13px 14px}
+.name-save{min-height:50px;font-size:15px}
+.name-link{font-size:14px}
+.modal-backdrop{padding:32px}
+.add-modal{width:min(560px,100%);padding:38px;border-radius:18px}
+.add-modal h2{font-size:38px;margin:14px 0 24px}
+.modal-eyebrow{font-size:13px}
+.add-modal input,.add-modal textarea{font-size:18px;padding:16px}
+.modal-close{min-width:48px;min-height:48px;right:16px;top:16px}
+.modal-footnote{font-size:13px}
+.error{font-size:14px}
+}
+@media(pointer:coarse) and (min-width:1700px) and (min-height:600px){
+.tool-button span{display:inline}
 }

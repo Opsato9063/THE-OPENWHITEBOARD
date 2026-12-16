@@ -59,6 +59,25 @@ test('board changes are validated before they can reach storage', async () => {
   expect(wrongType.status).toBe(415)
 })
 
+test('a loop that keeps posting changes is refused after its burst', async () => {
+  const post = () =>
+    app.request('https://example.test/api/board', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.7' },
+      body: JSON.stringify({ op: 'move', id: 'abc', x: 1, y: 2 }),
+    })
+  let limited = 0
+  for (let i = 0; i < 200; i++) {
+    const response = await post()
+    if (response.status === 429) limited++
+  }
+  expect(limited).toBeGreaterThan(0)
+  const response = await post()
+  expect(response.status).toBe(429)
+  expect(response.headers.get('Retry-After')).toBeString()
+  expect((await response.json()).error).toBeString()
+})
+
 test('realtime tickets require a same-origin request and the public room', async () => {
   const noOrigin = await app.request('https://example.test/api/realtime/ticket', {
     method: 'POST',

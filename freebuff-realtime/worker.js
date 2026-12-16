@@ -233,9 +233,8 @@ export class FreebuffRealtime extends DurableObject {
         };
       }),
     });
-    // A dropped membership update would leave clients silently stale. Closing
-    // forces a fresh authorization and snapshot, with client reconnect backoff.
-    if (!sent)
+   esh authorization and snapshot, with client reconnect backoff.
+    if (!sen
       for (const ws of this.#sockets(room))
         this.#close(ws, 1013, 'Presence resync required');
     return sent;

@@ -1,4 +1,4 @@
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { getCookie, setCookie } from 'hono/cookie'
 import { createRealtimeTicket, publishRealtime } from '../../freebuff-realtime/server.js'
@@ -47,6 +47,116 @@ const KINDS = new Set<string>(['stroke', 'text', 'note', 'link'])
 // Spaces and letter case are ignored, so "BETA TESTER 250512" also matches.
 const ADMIN_NAME = 'betatester250512'
 const nameKey = (value: string) => (value || '').replace(/\s+/g, '').toLowerCase()
+
+// Request limits. The body size limit alone still lets one client loop and add
+// thousands of items, which also fills D1. So every client spends tokens from a
+// small bucket, and the isolate keeps one shared bucket for writes. A normal
+// visit (one stroke per pen lift, an occasional move) stays far below these.
+type Bucket = { tokens: number; at: number }
+const buckets = new Map<string, Bucket>()
+const MAX_BUCKETS = 4096
+const WRITE_RATE = 4 // continuous writes per second, per client
+const WRITE_BURST = 60
+const READ_RATE = 4 // board snapshots per second, per client
+const READ_BURST = 30
+const ROOM_WRITE_RATE = 40 // continuous writes per second, for the whole isolate
+const ROOM_WRITE_BURST = 400
+
+// True when the bucket has enough tokens; each call also refills it by the time
+// that has passed. Old buckets are dropped so a long run cannot grow the map.
+function spend(bucketKey: string, cost: number, rate: number, burst: number) {
+  const now = Date.now()
+  if (buckets.size > MAX_BUCKETS) {
+    for (const [key, bucket] of buckets) if (now - bucket.at > 60_000) buckets.delete(key)
+    if (buckets.size > MAX_BUCKETS) buckets.clear()
+  }
+  let bucket = buckets.get(bucketKey)
+  if (!bucket) {
+    bucket = { tokens: burst, at: now }
+    buckets.set(bucketKey, bucket)
+  }
+  bucket.tokens = Math.min(burst, bucket.tokens + ((now - bucket.at) / 1000) * rate)
+  bucket.at = now
+  if (bucket.tokens < cost) return false
+  bucket.tokens -= cost
+  return true
+}
+
+// One client is one address. A shared address (a school, an office) still gets
+// the whole burst, and the room bucket stops many addresses together.
+function clientKey(c: Context<{ Bindings: Env }>) {
+  const ip = c.req.header('CF-Connecting-IP') || (c.req.header('X-Forwarded-For') || '').split(',')[0].trim()
+  return ip || 'unknown'
+}
+
+function tooMany(c: Context<{ Bindings: Env }>) {
+  c.header('Retry-After', '2')
+  c.header('Cache-Control', 'no-store')
+  return c.json({ error: 'Too many changes at once. Wait a moment and try again.' }, 429)
+}
+
+// The buckets only cover one isolate, and one location runs several, so a
+// client can still send a lot by landing on fresh isolates. This counter in D1
+// covers all of them. It is charged in blocks of BLOCK: one small row write per
+// 20 changes, not one per change, so the guard costs far less than the board
+// writes it stops. A key past its limit is refused from memory for the rest of
+// the minute, so a loop costs no more D1 work. Loads are not counted: a load
+// costs a D1 read and writes nothing, so it cannot fill the database.
+const COUNT_WINDOW = 60_000 // counters restart every minute
+const BLOCK = 20
+const CLIENT_WRITES_PER_MIN = 120
+const ROOM_WRITES_PER_MIN = 600
+
+type Tally = { window: number; left: number; over: boolean }
+const tallies = new Map<string, Tally>()
+
+async function chargeBlock(db: D1Database, key: string) {
+  try {
+    const window = Math.floor(Date.now() / COUNT_WINDOW)
+    const row = await db
+      .prepare(
+        'INSERT INTO limits (key, window, count) VALUES (?, ?, ?) ON CONFLICT(key, window) DO UPDATE SET count = count + ? RETURNING count',
+      )
+      .bind(key, window, BLOCK, BLOCK)
+      .first<{ count: number }>()
+    if (Math.random() < 0.02) {
+      await db.prepare('DELETE FROM limits WHERE window < ?').bind(window - 5).run().catch(() => undefined)
+    }
+    return Number(row?.count ?? 0)
+  } catch {
+    // If the counter itself fails, let the change through: a board that cannot
+    // be used is worse than a short burst. The buckets above still apply.
+    return 0
+  }
+}
+
+// True while this key may still spend `cost` changes in the current minute.
+async function withinLimit(db: D1Database, key: string, cost: number, limit: number) {
+  const window = Math.floor(Date.now() / COUNT_WINDOW)
+  let tally = tallies.get(key)
+  if (!tally || tally.window !== window) {
+    if (tallies.size > MAX_BUCKETS) {
+      for (const [oldKey, old] of tallies) if (old.window !== window) tallies.delete(oldKey)
+      if (tallies.size > MAX_BUCKETS) tallies.clear()
+    }
+    tally = { window, left: 0, over: false }
+    tallies.set(key, tally)
+  }
+  if (tally.over) return false
+  if (tally.left < cost) {
+    if ((await chargeBlock(db, key)) > limit) {
+      tally.over = true
+      return false
+    }
+    tally.left = BLOCK
+  }
+  tally.left -= cost
+  return true
+}
+
+// A delete of many ids is many D1 writes, so it costs more than one token. The
+// cost stays bounded so clearing one big drawing is never refused outright.
+const opCost = (op: Op) => (op.op === 'delete' ? Math.min(20, Math.ceil(op.ids.length / 20)) : 1)
 
 const isId = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value)
@@ -147,6 +257,7 @@ function ready(db: D1Database) {
       .batch([
         db.prepare('CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL)'),
         db.prepare('CREATE INDEX IF NOT EXISTS items_updated ON items (updated_at)'),
+        db.prepare('CREATE TABLE IF NOT EXISTS limits (key TEXT NOT NULL, window INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (key, window))'),
       ])
       .then(() => undefined)
     schema.set(db, pending)
@@ -163,6 +274,7 @@ app.get('/api/health', (c) => c.json({ ok: true }))
 // The whole board. Clients call this on every (re)connect, so a refresh or a
 // second device always loads what the server has instead of an empty canvas.
 app.get('/api/board', async (c) => {
+  if (!spend('read:' + clientKey(c), 1, READ_RATE, READ_BURST)) return tooMany(c)
   if (!c.env.DB) return c.json({ error: 'Storage is not configured.' }, 503)
   await ready(c.env.DB)
   const rows = await c.env.DB.prepare('SELECT data FROM items ORDER BY updated_at, id').all<{ data: string }>()
@@ -187,8 +299,14 @@ app.post('/api/board', async (c) => {
   }
   const op = readOp(await c.req.json().catch(() => null))
   if (!op) return c.json({ error: 'Invalid change.' }, 400)
+  const cost = opCost(op)
+  if (!spend('write:' + clientKey(c), cost, WRITE_RATE, WRITE_BURST)) return tooMany(c)
+  if (!spend('write:room', cost, ROOM_WRITE_RATE, ROOM_WRITE_BURST)) return tooMany(c)
   if (!c.env.DB) return c.json({ error: 'Storage is not configured.' }, 503)
   await ready(c.env.DB)
+  const key = clientKey(c)
+  if (!(await withinLimit(c.env.DB, 'write:' + key, cost, CLIENT_WRITES_PER_MIN))) return tooMany(c)
+  if (!(await withinLimit(c.env.DB, 'write:room', cost, ROOM_WRITES_PER_MIN))) return tooMany(c)
   const now = Date.now()
   try {
     if (op.op === 'add') {

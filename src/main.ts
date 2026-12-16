@@ -3,6 +3,10 @@ import Konva from 'konva'
 import { connectRealtime, type RealtimeMessage, type RealtimeStatus } from './realtime'
 import './styles.css'
 
+// Fingers wobble on a touch screen; wait for a real drag before moving a shape
+// or panning, so a tap stays a tap.
+Konva.dragDistance = 10
+
 type Kind = 'stroke' | 'text' | 'note' | 'link'
 type Tool = 'select' | 'draw' | 'text' | 'note' | 'link' | 'erase'
 
@@ -502,6 +506,8 @@ function render() {
         lineJoin: 'round',
         tension: 0.35,
         listening: drag,
+        // A wide invisible hit area makes thin lines easy to tap with a finger.
+        hitStrokeWidth: Math.max(28, (it.width || 0) * 2),
       })
       // A click shows who drew the line, and (for the moderator) a Delete button.
       node.on('click tap', (e) => {
@@ -1028,6 +1034,13 @@ $('zlabel').onclick = () => {
 // ---------- Pinch (two fingers) ----------
 const host = stage.container()
 
+// Stop the long-press menu on the canvas and buttons; keep it on text fields
+// so people can still paste.
+$('board').addEventListener('contextmenu', (e) => {
+  const tag = (e.target as HTMLElement | null)?.tagName
+  if (tag !== 'INPUT' && tag !== 'TEXTAREA') e.preventDefault()
+})
+
 function localPoint(t: Touch) {
   const r = host.getBoundingClientRect()
   return { x: t.clientX - r.left, y: t.clientY - r.top }
@@ -1300,6 +1313,10 @@ try {
   }
 } catch {
   /* ignore unreadable view */
+}
+if (window.matchMedia('(pointer: coarse)').matches) {
+  $('hint').textContent =
+    'Pick a tool, then tap the canvas · Pinch with two fingers to zoom · Use Move to drag the board'
 }
 setTool('select')
 btns()
