@@ -17,11 +17,7 @@ bun run dev        # http://localhost:5173 (Vite + the Worker in workerd)
 bun run build      # dist/client (assets) + dist/saas_landing/index.js (Worker)
 ```
 
-The dev server needs a local D1 database and the realtime helper Worker; see
-`freebuff-realtime/README.md` for the helper. Without the helper running the
-canvas still saves locally and to D1, and the header shows “Reconnecting…”.
-
-## Edit it
+## Edit it if want
 
 - `index.html` holds the welcome screen, board chrome, toolbar and add-item modal.
 - `src/main.ts` is the whiteboard: Konva stage, tools, shared-board sync, undo
